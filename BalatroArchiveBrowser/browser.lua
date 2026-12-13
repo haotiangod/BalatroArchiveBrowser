@@ -8,9 +8,11 @@ _G.BalatroArchiveBrowser = Browser
 
 local PAGE_SIZE = 12
 local COLS = 6
-local CARD_PANEL = {0.075, 0.095, 0.105, 1}
-local CONTROL = {0.17, 0.22, 0.24, 1}
-local ACTIVE = {0.16, 0.43, 0.40, 1}
+local DECK_COLS, DECK_PAGE_SIZE = 3, 15
+local CARD_PANEL = HEX("739898")
+local CONTROL = HEX("476881")
+local ACTIVE = HEX("259C79")
+local COUNT_PANEL = HEX("FFDA80")
 
 local function is_zh()
     local lang = G and G.SETTINGS and (G.SETTINGS.real_language or G.SETTINGS.language) or ""
@@ -50,7 +52,8 @@ local TEXT = {
     overview_total = { en = "%d records  /  %d runs", zh = "%d 条记录  /  %d 局" },
     category_total = { en = "%d cards  /  %d records", zh = "%d 种牌  /  %d 条记录" },
     empty_overview = { en = "No transactions in this selection.", zh = "当前范围没有交易记录。" },
-    deck_filter = { en = "Deck", zh = "卡组" },
+    deck_filter = { en = "Change deck", zh = "切换卡组" },
+    collapse = { en = "Close list", zh = "收起列表" },
     missing = { en = "%d reports unavailable", zh = "%d 局明细无法读取" },
 }
 
@@ -152,7 +155,7 @@ end
 -- Give every entry its own slot so the count stays aligned with its card.
 local function card_row_with_counts(items)
     local cols = {}
-    local scale = Browser.mode == "blinds" and 0.68 or 0.82
+    local scale = Browser.mode == "blinds" and 0.65 or 0.82
     local card_w = G.CARD_W * scale
     local card_h = G.CARD_H * scale * 1.12
     for _, item in ipairs(items) do
@@ -174,8 +177,8 @@ local function card_row_with_counts(items)
         cols[#cols + 1] = { n = G.UIT.C, config = { align = "cm", padding = 0.03, minw = card_w * 1.22 }, nodes = {
             { n = G.UIT.R, config = { align = "cm", minh = card_h }, nodes = { preview } },
             { n = G.UIT.R, config = { align = "cm" }, nodes = {
-                { n = G.UIT.C, config = { align = "cm", minw = 0.73, minh = 0.33, r = 0.07, colour = CONTROL },
-                    nodes = { text_node(t("times", item.count or 1), 0.23, G.C.MONEY, true) } }
+                { n = G.UIT.C, config = { align = "cm", minw = 0.91, minh = 0.36, r = 0.08, colour = COUNT_PANEL },
+                    nodes = { text_node(t("times", item.count or 1), 0.28, G.C.BLACK) } }
             }}
         }}
     end
@@ -325,6 +328,12 @@ local function visit_transactions(a, report, visit)
     end
 end
 
+local function deck_identity(summary, report)
+    local key = summary.deck_key or (report and report.deck_key)
+    local name = summary.deck_name or (report and report.deck_name)
+    return key or (name and "name:" .. name) or "?", key, name
+end
+
 local function overview_data(a)
     local revision, profile = a.revision(), a.profile()
     local cached = Browser.overview_cache
@@ -358,9 +367,7 @@ local function overview_data(a)
     end
     for _, summary in ipairs(a.runs()) do
         local report = a.report(summary.id)
-        local key = summary.deck_key or (report and report.deck_key)
-        local name = summary.deck_name or (report and report.deck_name)
-        local id = key or (name and "name:" .. name) or "?"
+        local id, key, name = deck_identity(summary, report)
         local scope = data.decks[id]
         if not scope then
             scope = new_scope()
@@ -421,15 +428,14 @@ local function build_aggregate(a)
     local cache = Browser.agg_cache
     if cache and cache.key == key then return cache.data end
 
-    local merged, by_deck, decks, seen = {}, {}, {}, {}
+    local merged, by_deck, decks = {}, {}, {}
     for _, summary in ipairs(runs) do
-        local deck = tostring(summary.deck_key or "?")
-        if not seen[deck] then
-            seen[deck] = true
-            by_deck[deck] = {}
-            decks[#decks + 1] = { key = deck, name = deck_name(deck, summary.deck_name or deck) }
-        end
         local full = a.report(summary.id)
+        local deck, deck_key, name = deck_identity(summary, full)
+        if not decks[deck] then
+            by_deck[deck] = {}
+            decks[deck] = {key = deck_key, name = name}
+        end
         for _, node in ipairs(full and full.nodes or {}) do
             local label = tostring(node.label or "?")
             local items = node_purchase_items(a, node)
@@ -453,8 +459,7 @@ local function build_aggregate(a)
         end
     end
     sort_buckets(merged)
-    for _, deck in ipairs(decks) do sort_buckets(by_deck[deck.key]) end
-    table.sort(decks, function(x, y) return tostring(x.name) < tostring(y.name) end)
+    for _, buckets in pairs(by_deck) do sort_buckets(buckets) end
 
     local data = { merged = merged, by_deck = by_deck, decks = decks }
     Browser.agg_cache = { key = key, data = data }
@@ -494,43 +499,121 @@ local function item_grid(rows, items, page_key, prev_func, next_func)
     end
 end
 
+local function deck_label(deck)
+    if not deck then return t("all_decks") end
+    if deck.key then return deck_name(deck.key, deck.name) end
+    return deck.name or t("unknown_deck")
+end
+
+local function deck_button(option, selected)
+    local label = short_label(option.name, 20)
+    local node = button(label, "archivebrowser_pickdeck", selected and ACTIVE or CONTROL, 3.5, 0.27)
+    node.config.ref_value = option.id
+    node.config.minh = 0.77
+    if label ~= option.name then node.config.on_demand_tooltip = {text = {option.name}} end
+    local back = option.back
+    local atlas = back and G.ASSET_ATLAS[back.atlas or "centers"]
+    if atlas and back.pos then
+        local icon = Sprite(0, 0, 0.46, 0.62, atlas, back.pos)
+        icon.states.collide.can = false
+        icon.states.drag.can = false
+        table.insert(node.nodes, 1, {n = G.UIT.O, config = {object = icon}})
+    end
+    return node
+end
+
+-- Keep the deck list in the same overlay so choosing a deck needs no confirmation.
+local function deck_picker(rows, decks, state_key, totals)
+    if not decks[Browser[state_key]] then Browser[state_key] = nil end
+    local selected = Browser[state_key]
+    local name = deck_label(decks[selected])
+    if not Browser.deck_page then
+        local label = t("deck_filter") .. "   ·   " .. short_label(name, 28)
+        local controls = {button(label, "archivebrowser_deck_menu", G.C.BLUE, 5.1, 0.29)}
+        if totals then
+            controls[#controls + 1] = {n = G.UIT.C, config = {align = "cm", padding = 0.1}, nodes = {
+                text_node(t("overview_total", totals.count, totals.runs), 0.28, G.C.MONEY, true)
+            }}
+        end
+        rows[#rows + 1] = {n = G.UIT.R, config = {align = "cm", padding = 0.07}, nodes = controls}
+        return name
+    end
+
+    local options = {}
+    for id, deck in pairs(decks) do
+        local back = G.P_CENTERS[deck.key]
+        if back and back.set ~= "Back" then back = nil end
+        options[#options + 1] = {id = id, name = deck_label(deck), back = back,
+            order = tonumber(back and back.order) or math.huge}
+    end
+    table.sort(options, function(left, right)
+        if left.order ~= right.order then return left.order < right.order end
+        if left.name ~= right.name then return left.name < right.name end
+        return left.id < right.id
+    end)
+    local pages = math.max(1, math.ceil(#options / DECK_PAGE_SIZE))
+    if Browser.deck_page == 0 then
+        Browser.deck_page = 1
+        for i, option in ipairs(options) do
+            if option.id == selected then
+                Browser.deck_page = math.ceil(i / DECK_PAGE_SIZE)
+                break
+            end
+        end
+    end
+    Browser.deck_page = math.min(Browser.deck_page, pages)
+    local first = (Browser.deck_page - 1) * DECK_PAGE_SIZE + 1
+    local last = math.min(#options, first + DECK_PAGE_SIZE - 1)
+    rows[#rows + 1] = {n = G.UIT.R, config = {align = "cm", padding = 0.06}, nodes = {
+        button(t("all_decks"), "archivebrowser_pickdeck", selected and CONTROL or ACTIVE, 3.5, 0.28)
+    }}
+    for i = first, last, DECK_COLS do
+        local line = {}
+        for j = i, math.min(i + DECK_COLS - 1, last) do
+            line[#line + 1] = deck_button(options[j], options[j].id == selected)
+        end
+        rows[#rows + 1] = {n = G.UIT.R, config = {align = "cm", padding = 0.07}, nodes = line}
+    end
+    if pages > 1 then
+        G.FUNCS.archivebrowser_deck_prev = function()
+            Browser.deck_page = math.max(1, Browser.deck_page - 1)
+            Browser.reopen()
+        end
+        G.FUNCS.archivebrowser_deck_next = function()
+            Browser.deck_page = math.min(pages, Browser.deck_page + 1)
+            Browser.reopen()
+        end
+        rows[#rows + 1] = pager(Browser.deck_page, pages, "archivebrowser_deck_prev", "archivebrowser_deck_next")
+    end
+    G.FUNCS.archivebrowser_pickdeck = function(e)
+        Browser[state_key] = e.config.ref_value
+        Browser.deck_page = nil
+        if state_key == "overview_deck" then
+            Browser.page = 1
+        else
+            Browser.agg_ante, Browser.agg_label = nil, nil
+            Browser.ante_page, Browser.ante_grid_page, Browser.agg_page = 1, 1, 1
+        end
+        Browser.reopen()
+    end
+    return name
+end
+
+G.FUNCS.archivebrowser_deck_menu = function()
+    if Browser.deck_page then
+        Browser.deck_page = nil
+    else
+        Browser.deck_page = 0  -- Open on the page containing the selected deck.
+    end
+    Browser.reopen()
+end
+
 local function overview_rows(a)
     local rows = {}
     local data = overview_data(a)
-    local options = {}
-    for id, deck in pairs(data.decks) do
-        local name = deck.key and deck_name(deck.key, deck.name) or deck.name
-        options[#options + 1] = {id = id, name = name or t("unknown_deck")}
-    end
-    table.sort(options, function(first, second)
-        if first.name == second.name then return first.id < second.id end
-        return first.name < second.name
-    end)
-    table.insert(options, 1, {name = t("all_decks")})
-
-    local current, labels = 1, {}
-    for i, option in ipairs(options) do
-        labels[i] = short_label(option.name, 32)
-        if Browser.overview_deck == option.id then current = i end
-    end
-    Browser.overview_deck = options[current].id
     local scope = data.decks[Browser.overview_deck] or data.all
-
-    G.FUNCS.archivebrowser_overview_deck = function(change)
-        Browser.overview_deck = options[change.to_key].id
-        Browser.page = 1
-        Browser.reopen()
-    end
-    rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.04 }, nodes = {
-        { n = G.UIT.C, config = { align = "cm", padding = 0.1 }, nodes = { text_node(t("deck_filter"), 0.28) } },
-        { n = G.UIT.C, config = { align = "cm" }, nodes = { create_option_cycle({
-            options = labels, current_option = current, w = 4.8, h = 0.55, text_scale = 0.29,
-            colour = CONTROL, no_pips = true, opt_callback = "archivebrowser_overview_deck",
-        }) }},
-        { n = G.UIT.C, config = { align = "cm", padding = 0.1 }, nodes = {
-            text_node(t("overview_total", scope.count, scope.runs), 0.26, G.C.MONEY, true)
-        }},
-    }}
+    deck_picker(rows, data.decks, "overview_deck", scope)
+    if Browser.deck_page then return rows end
 
     if scope.missing > 0 then
         rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm" }, nodes = {
@@ -562,7 +645,7 @@ local function overview_rows(a)
                 Browser.page = 1
                 Browser.reopen()
             end
-            tabs[#tabs + 1] = button(set_label(set), callback, set == Browser.set and ACTIVE or CONTROL, 1.25, 0.23)
+            tabs[#tabs + 1] = button(set_label(set), callback, set == Browser.set and ACTIVE or CONTROL, 1.32, 0.26)
         end
     end
     rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.045 }, nodes = tabs }
@@ -571,7 +654,7 @@ local function overview_rows(a)
     local items = {}
     for _, id in ipairs(bucket.order) do items[#items + 1] = bucket.items[id] end
     rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.08 }, nodes = {
-        text_node(t("category_total", #items, bucket.total), 0.23, G.C.UI.TEXT_LIGHT)
+        text_node(t("category_total", #items, bucket.total), 0.26, G.C.UI.TEXT_LIGHT, true)
     }}
     item_grid(rows, items, "page", "archivebrowser_prev", "archivebrowser_next")
     return rows
@@ -619,45 +702,8 @@ local function aggregate_rows(a)
     local data = build_aggregate(a)
     local bucket_set = Browser.agg_deck and data.by_deck[Browser.agg_deck] or data.merged
 
-    local current_deck = t("all_decks")
-    for _, deck in ipairs(data.decks) do
-        if Browser.agg_deck == deck.key then current_deck = deck.name end
-    end
-
-    G.FUNCS.archivebrowser_deck_menu = function()
-        Browser.deck_menu = not Browser.deck_menu
-        Browser.reopen()
-    end
-    rows[#rows + 1] = row_button(t("deck_filter") .. ": " .. current_deck, "archivebrowser_deck_menu", 6.6)
-
-    if Browser.deck_menu then
-        local options = { { key = nil, name = t("all_decks") } }
-        for _, deck in ipairs(data.decks) do options[#options + 1] = deck end
-        for i = 1, #options, 2 do
-            local line = {}
-            for j = i, math.min(#options, i + 1) do
-                local option = options[j]
-                local func = "archivebrowser_pickdeck_" .. tostring(j)
-                G.FUNCS[func] = function()
-                    Browser.agg_deck = option.key
-                    Browser.deck_menu = false
-                    Browser.agg_ante = nil
-                    Browser.agg_label = nil
-                    Browser.ante_page = 1
-                    Browser.reopen()
-                end
-                local active = (option.key == Browser.agg_deck)
-                line[#line + 1] = button(option.name, func, active and ACTIVE or CONTROL, 4.6, 0.25)
-            end
-            rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.03 }, nodes = line }
-        end
-        G.FUNCS.archivebrowser_deck_close = function()
-            Browser.deck_menu = false
-            Browser.reopen()
-        end
-        rows[#rows + 1] = row_button(t("back"), "archivebrowser_deck_close", 1.8)
-        return rows
-    end
+    local current_deck = deck_picker(rows, data.decks, "agg_deck")
+    if Browser.deck_page then return rows end
 
     if not bucket_set or next(bucket_set) == nil then
         rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.04 }, nodes = { text_node(t("none"), 0.26) } }
@@ -887,6 +933,7 @@ local function build_rows()
         local func = "archivebrowser_mode_" .. mode
         G.FUNCS[func] = function()
             Browser.mode = mode
+            Browser.deck_page = nil
             Browser.page = 1
             Browser.blind_page = 1
             Browser.run_id = nil
@@ -894,7 +941,7 @@ local function build_rows()
             Browser.reopen()
         end
         mode_row[#mode_row + 1] = button(mode == "overview" and t("overview") or t("by_blind"), func,
-            Browser.mode == mode and ACTIVE or CONTROL, 1.8, 0.26)
+            Browser.mode == mode and ACTIVE or CONTROL, 2.1, 0.29)
     end
     rows[#rows + 1] = { n = G.UIT.R, config = { align = "cm", padding = 0.04 }, nodes = mode_row }
 
@@ -905,6 +952,7 @@ local function build_rows()
             local func = "archivebrowser_blindmode_" .. bm
             G.FUNCS[func] = function()
                 Browser.blind_mode = bm
+                Browser.deck_page = nil
                 Browser.run_id = nil
                 Browser.node_label = nil
                 Browser.agg_label = nil
@@ -927,8 +975,8 @@ end
 function Browser.reopen()
     G.FUNCS.overlay_menu({
         definition = create_UIBox_generic_options({
-            back_label = t("back"),
-            back_func = "archivebrowser_close",
+            back_label = Browser.deck_page and t("collapse") or t("back"),
+            back_func = Browser.deck_page and "archivebrowser_deck_menu" or "archivebrowser_close",
             minw = 11.4,
             padding = 0.07,
             contents = build_rows(),
@@ -945,6 +993,7 @@ G.FUNCS.archivebrowser_open = function()
         print("[BalatroArchiveBrowser] " .. t("not_vendor"))
         return
     end
+    Browser.deck_page = nil
     Browser.mode = Browser.mode or "overview"
     Browser.blind_mode = Browser.blind_mode or "aggregate"
     Browser.page = 1
@@ -1015,8 +1064,7 @@ if SMODS and SMODS.Keybind then
             event = "pressed",
             action = function()
                 if not api() then return end
-                Browser.mode = Browser.mode or "overview"
-                Browser.reopen()
+                G.FUNCS.archivebrowser_open()
             end,
         })
     end)

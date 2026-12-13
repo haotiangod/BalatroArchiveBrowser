@@ -7,7 +7,7 @@
   ],
   "description": "A card-grid browser for transactions recorded by Balatro Archive Recorder.",
   "prefix": "archivebrowser",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "main_file": "main.lua",
   "dependencies": [
     "Lovely",
